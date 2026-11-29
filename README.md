@@ -14,7 +14,7 @@ Personal project, shared as a reference. Not a hosted service; deploy your own c
 ## Guardrails
 
 - Messages and files are never permanently deleted (only unsent drafts and labels can be).
-- Per-account limits: 25 sends/day, 60 writes/hour, 300 reads/hour, 10 Drive shares/day. Counters are atomic and fail closed.
+- Per-account limits, by default 25 sends/day, 60 writes/hour, 300 reads/hour, 10 Drive shares/day. The owner can change each value on the Settings page, from 0 up to a ceiling fixed in code (100 / 300 / 1500 / 50); every change is audited. Counters are atomic and fail closed.
 - Drive sharing only to a person or group, never "anyone" or a whole domain. Copying a sheet into another spreadsheet only when this account owns the destination, and it counts as a share.
 - Docs and Slides requests that make Google fetch a URL (inserting images from URLs) and Sheets formulas that reach outside the spreadsheet (`IMPORTRANGE`, `IMPORTXML`, `IMAGE`, `HYPERLINK`...) are refused unless the call carries an explicit `allowExternalUrls` / `allowExternalFormulas` flag that the tool description reserves for URLs and formulas the user personally supplied. The audit log records that the flag was set, never the URL or formula.
 - Slide thumbnails are fetched server-side from Google's image host only and returned as images; no URL is handed to the model.
