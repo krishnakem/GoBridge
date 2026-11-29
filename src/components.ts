@@ -17,10 +17,7 @@ import { brandLogoHtml, letterTileHtml } from "./client-logos";
 import { type ClientGroup, loadClientDirectory } from "./client-groups";
 import {
 	type AuditEntry,
-	dailySendCap,
-	DAILY_SHARE_CAP,
-	readRateLimit,
-	WRITE_RATE_LIMIT_PER_HOUR,
+	type LimitValues,
 	writeUsage,
 } from "./guardrails";
 import { escapeHtml, ICONS } from "./html";
@@ -195,14 +192,15 @@ export type AccountUsage = Awaited<ReturnType<typeof writeUsage>>;
 
 /**
  * THE usage component: the four limits of one account, read from its usage
- * counter. Null usage (counter unreachable) shows "unavailable" on each line.
+ * counter, against the limits in force (effectiveLimits). Null usage (counter
+ * unreachable) shows "unavailable" on each line.
  */
-export function usageMetersHtml(env: Env, usage: AccountUsage): string {
+export function usageMetersHtml(limits: LimitValues, usage: AccountUsage): string {
 	return `<div class="meters">
-${meterHtml("Emails sent today (UTC)", usage?.sendsToday, dailySendCap(env))}
-${meterHtml("Writes this hour", usage?.writesThisHour, WRITE_RATE_LIMIT_PER_HOUR)}
-${meterHtml("Reads this hour", usage?.readsThisHour, readRateLimit(env))}
-${meterHtml("Files shared today", usage?.sharesToday, DAILY_SHARE_CAP)}
+${meterHtml("Emails sent today (UTC)", usage?.sendsToday, limits.send)}
+${meterHtml("Writes this hour", usage?.writesThisHour, limits.write)}
+${meterHtml("Reads this hour", usage?.readsThisHour, limits.read)}
+${meterHtml("Files shared today", usage?.sharesToday, limits.share)}
 </div>`;
 }
 
