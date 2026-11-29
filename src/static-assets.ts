@@ -120,8 +120,9 @@ form.inline input[type=text]{width:8rem;margin-right:4px}
 .account-cell{display:inline-flex;align-items:center;gap:8px;max-width:100%}
 .account-cell .avatar{flex:none}
 .field{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:0 0 12px}
-input[type=text],input[type=url]{height:32px;width:14rem;max-width:100%;padding:0 10px;border:1px solid #e4e4e7;border-radius:8px;font:inherit;color:#18181b}
+input[type=text],input[type=url],input[type=number]{height:32px;width:14rem;max-width:100%;padding:0 10px;border:1px solid #e4e4e7;border-radius:8px;font:inherit;color:#18181b}
 input[type=url]{width:28rem}
+input[type=number]{width:6.5rem;font-variant-numeric:tabular-nums}
 select{height:32px;max-width:100%;padding:0 8px;border:1px solid #e4e4e7;border-radius:8px;background:#fff;font:inherit;color:#18181b}
 label{font-size:13px;color:#52525b}
 .check{display:flex;align-items:flex-start;gap:8px;font-size:13px;color:#27272a}

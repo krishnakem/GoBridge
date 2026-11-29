@@ -14,16 +14,13 @@ import { hasCurrentScopes, hasDriveActivityScope } from "./google";
 import { ToolError } from "./google-api";
 import {
 	type AuditMeta,
-	DAILY_SHARE_CAP,
-	dailySendCap,
+	effectiveLimits,
 	enforceReadRateLimit,
 	enforceWriteRateLimit,
 	type KillSwitch,
-	readRateLimit,
 	recordAudit,
 	recordReadAudit,
 	switchEnabled,
-	WRITE_RATE_LIMIT_PER_HOUR,
 	writeUsage,
 } from "./guardrails";
 import { ACTIVITY_TOOLS } from "./tools/activity";
@@ -84,6 +81,7 @@ export const CARD_STATUS_TOOL = tool({
 		const scopes = (await getAccount(env, args.account))?.scopes;
 		const has = (needed: string[]) => Array.isArray(scopes) && needed.every((scope) => scopes.includes(scope));
 		const flagged = (await aliasesNeedingRelink(env)).includes(args.account);
+		const { limits } = await effectiveLimits(env);
 		return {
 			usage: {
 				readsThisHour: usage.readsThisHour,
@@ -92,10 +90,10 @@ export const CARD_STATUS_TOOL = tool({
 				sharesToday: usage.sharesToday,
 			},
 			limits: {
-				readsPerHour: readRateLimit(env),
-				writesPerHour: WRITE_RATE_LIMIT_PER_HOUR,
-				sendsPerDay: dailySendCap(env),
-				sharesPerDay: DAILY_SHARE_CAP,
+				readsPerHour: limits.read,
+				writesPerHour: limits.write,
+				sendsPerDay: limits.send,
+				sharesPerDay: limits.share,
 			},
 			switches: {
 				writes: switchEnabled(env, "WRITES_ENABLED"),

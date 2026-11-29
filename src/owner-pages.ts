@@ -3,9 +3,11 @@
  *
  *   GET  /clients         AI clients, one card per app; ?open=<group key> shows the detail view
  *   POST /clients/revoke  remove every connection of one app          (session + CSRF + confirm)
- *   GET  /settings        allowed AI clients (editable), status, usage by account, all activity
+ *   GET  /settings        allowed AI clients and limits (editable), status, usage by account, all activity
  *   POST /settings/allowed-clients         allow one redirect URL     (session + CSRF)
  *   POST /settings/allowed-clients/remove  remove one redirect URL    (session + CSRF)
+ *   POST /settings/limits                  set one usage limit        (session + CSRF; confirm to raise above the default)
+ *   POST /settings/limits/reset            put one limit back to its default (session + CSRF)
  *   GET  /audit           owner-only redirect to All activity on /settings
  *   GET  /export.csv      owner-only CSV of one data list (?table=...), same filters as its page
  *   POST /logout          end the owner session (session + CSRF); other methods get 405
@@ -61,19 +63,25 @@ import {
 	ROW_LIMIT,
 	statusHtml,
 	timeHtml,
+	type AccountUsage,
+	meterHtml,
 	usageMetersHtml,
 	writeLineHtml,
 } from "./components";
 import { csvDocument, csvResponse } from "./csv";
 import {
 	type AuditEntry,
-	dailySendCap,
-	DAILY_SHARE_CAP,
+	type EffectiveLimits,
+	effectiveLimits,
+	isLimitKind,
 	KILL_SWITCHES,
+	LIMIT_CEILINGS,
+	LIMIT_KINDS,
+	limitVarName,
 	OWNER_RENAME_LIMIT_PER_HOUR,
+	parseLimitValue,
 	recordAudit,
-	readRateLimit,
-	WRITE_RATE_LIMIT_PER_HOUR,
+	writeLimitOverride,
 	writesEnabled,
 	writeUsage,
 	switchEnabled,
@@ -88,6 +96,7 @@ import {
 	renderOwnerPage,
 } from "./html";
 import { ownerStatus } from "./owner-status";
+import type { CounterKind } from "./usage-counter";
 import { requireOwnerPost } from "./link-handler";
 import {
 	endOwnerSession,
@@ -162,6 +171,10 @@ function auditDetailParts(entry: AuditEntry): string[] {
 	if (meta.externalFormulas) parts.push(`External formulas: ${meta.externalFormulas}`);
 	if (meta.newAlias) parts.push(`Renamed to: ${meta.newAlias}`);
 	if (meta.redirectUri) parts.push(`Redirect URL: ${meta.redirectUri}`);
+	if (meta.limit) {
+		const name = isLimitKind(meta.limit) ? LIMIT_TEXT[meta.limit].name : meta.limit;
+		parts.push(`Limit: ${name}, ${meta.oldValue ?? "?"} to ${meta.newValue ?? "?"}`);
+	}
 	if (meta.targetClient !== undefined) parts.push(`Client: ${meta.targetClient}`);
 	if (meta.clientCount !== undefined) parts.push(`Registrations removed: ${meta.clientCount}`);
 	if (meta.grantCount !== undefined) parts.push(`Connections removed: ${meta.grantCount}`);
@@ -473,7 +486,102 @@ const SETTINGS_NOTICES: Record<string, string> = {
 	allowed: "Redirect URL allowed. Apps that use only allowed URLs can now connect.",
 	exists: "That redirect URL was already on the list. Nothing changed.",
 	removed: "Redirect URL removed. Apps that use it are cut off at once.",
+	"limit-reset": "Limit put back to its default. It applies to every account within 30 seconds.",
+	"limit-same": "That is already the limit. Nothing changed.",
+	"limit-set": "Limit saved. It applies to every account within 30 seconds.",
 };
+
+/** How each editable limit is worded. `unit` follows the number: "25 emails per account per day". */
+const LIMIT_TEXT: Record<CounterKind, { name: string; title: string; unit: string; usage: string; used: keyof NonNullable<AccountUsage> }> = {
+	send: {
+		name: "daily send cap",
+		title: "Daily send cap",
+		unit: "emails per account per day (send_message, reply and forward)",
+		usage: "Most sent by one account today (UTC)",
+		used: "sendsToday",
+	},
+	share: {
+		name: "daily share cap",
+		title: "Daily share cap",
+		unit: "share actions per account per day (share_file, copy_sheet_to)",
+		usage: "Most shared by one account today (UTC)",
+		used: "sharesToday",
+	},
+	write: {
+		name: "write rate limit",
+		title: "Write rate limit",
+		unit: "write actions per account per hour",
+		usage: "Most writes by one account this hour",
+		used: "writesThisHour",
+	},
+	read: {
+		name: "read rate limit",
+		title: "Read rate limit",
+		unit: "read actions per account per hour",
+		usage: "Most reads by one account this hour",
+		used: "readsThisHour",
+	},
+};
+
+/**
+ * The limits editor: one card per limit with the value in force, its default
+ * and ceiling, the highest use by any one account, an edit form and (when the
+ * owner has set a value) Reset to default. The server checks every value
+ * again; the min / max on the input are only a convenience.
+ */
+function limitCardsHtml(current: EffectiveLimits, usage: readonly AccountUsage[], csrf: string): string {
+	const cards = LIMIT_KINDS.map((kind) => {
+		const text = LIMIT_TEXT[kind];
+		const value = current.limits[kind];
+		const fallback = current.defaults[kind];
+		const ceiling = LIMIT_CEILINGS[kind];
+		const custom = current.overrides[kind] !== undefined;
+		const counts = usage.flatMap((one) => (one ? [one[text.used]] : []));
+		const badge =
+			value === 0
+				? '<span class="badge badge-alert">Blocked</span>'
+				: custom
+					? '<span class="badge badge-ok">Set here</span>'
+					: '<span class="badge">Default</span>';
+		const reset = custom
+			? `
+<form method="post" action="/settings/limits/reset">
+<input type="hidden" name="csrf_token" value="${csrf}">
+<input type="hidden" name="limit" value="${kind}">
+<button type="submit" aria-label="Reset the ${text.name} to its default, ${fallback}">Reset to default</button>
+</form>`
+			: "";
+		return `<div class="card${value === 0 ? " card-alert" : ""}" id="limit-${kind}">
+<div class="card-head">
+<div class="card-main">
+<div class="card-title"><strong>${text.title}</strong></div>
+<div class="card-sub">${value} ${text.unit}</div>
+</div>
+${badge}
+</div>
+<div class="meters">
+${meterHtml(text.usage, counts.length ? Math.max(...counts) : usage.length ? undefined : 0, value)}
+</div>
+<div class="card-sub">Default ${fallback} <span class="mono small">${limitVarName(kind)}</span> · Ceiling ${ceiling}</div>
+<div class="card-foot">
+<form class="field" method="post" action="/settings/limits">
+<input type="hidden" name="csrf_token" value="${csrf}">
+<input type="hidden" name="limit" value="${kind}">
+<input type="number" name="value" value="${value}" min="0" max="${ceiling}" step="1" required inputmode="numeric" aria-label="${text.title}, 0 to ${ceiling}">
+<button class="btn-primary" type="submit">Save</button>
+</form>${reset}
+</div>
+</div>`;
+	}).join("\n");
+	return `${
+		current.fresh
+			? ""
+			: '<p class="warn">The saved limits could not be read just now. Until they can, each limit is at its default or lower, never higher. <a href="/settings">Retry</a></p>'
+	}<p class="muted">Each limit applies to every linked account. A limit can be set from 0 (which blocks the action) up to its ceiling; raising one above its default asks you to confirm. The switches below still change only through <code>wrangler.jsonc</code> and a deploy.</p>
+<div class="cards">
+${cards}
+</div>`;
+}
 
 /** The host of an allowed redirect URL, for its card title; the URL itself if it does not parse. */
 function hostOf(uri: string): string {
@@ -648,23 +756,24 @@ ${rows}
 ${listFootHtml(exportHref("activity", params), total)}`;
 }
 
-// Status is read-only; the allowed redirect URLs are the one editable setting.
-// Limits and switches change only through wrangler config and a deploy.
+// Two things are editable here: the allowed redirect URLs and the four usage
+// limits (within their hard ceilings). Kill switches and everything else
+// under Status change only through wrangler config and a deploy.
 app.get("/settings", async (c) => {
 	const session = await readOwnerSession(c.req.raw, c.env);
 	if (!session) return startOwnerLogin(c.req.raw, c.env, "/settings");
 
-	const [status, directory, allowed] = await Promise.all([
+	const [status, directory, allowed, current] = await Promise.all([
 		loadOrNull(ownerStatus(c.env)),
 		loadOrNull(loadClientDirectory(c.env.OAUTH_PROVIDER, session.sub)),
 		loadOrNull(listAllowedRedirects(c.env)),
+		effectiveLimits(c.env, 0),
 	]);
 	const accounts = status?.accounts ?? [];
 	const attention = status?.attention ?? fallbackAttention(c.env);
 	const groups = directory?.groups ?? null;
 	const shown = accounts.slice(0, ROW_LIMIT);
 	const usage = await Promise.all(shown.map((account) => writeUsage(c.env, account.alias)));
-	const cap = dailySendCap(c.env);
 	const enabled = writesEnabled(c.env);
 	const csrf = escapeHtml(session.csrf);
 	const notice = SETTINGS_NOTICES[c.req.query("msg") ?? ""];
@@ -682,7 +791,7 @@ ${avatarHtml(account.email, 32, account.picture)}
 </div>
 ${statusHtml(relink)}
 </div>
-${usageMetersHtml(c.env, usage[i])}
+${usageMetersHtml(current.limits, usage[i])}
 </div>`;
 		})
 		.join("\n");
@@ -730,21 +839,21 @@ ${listFootHtml(exportHref("usage"), accounts.length)}`;
 <h2>Allowed AI clients</h2>
 ${allowedUrlsHtml(allowed, csrf)}
 </section>
+<section class="panel" id="limits">
+<h2>Limits</h2>
+${limitCardsHtml(current, usage, csrf)}
+</section>
 <section class="panel">
 <h2>Usage by account</h2>
 ${usageSection}
 </section>
 <section class="panel">
 <h2>Status</h2>
-<p class="muted">Read-only. To change a limit or switch, edit <code>wrangler.jsonc</code> and deploy.</p>
+<p class="muted">Read-only. To change a switch, edit <code>wrangler.jsonc</code> and deploy.</p>
 <dl class="facts">
 <dt>Environment</dt><dd>${escapeHtml(environmentName(c.env))} <span class="muted mono small">${escapeHtml(c.env.BASE_URL)}</span></dd>
 ${switchRows}
 <dt>In-chat cards <span class="muted mono small">UI_CARDS</span></dt><dd>${{ all: "On, including cards that can send or change things", off: "Off", read: "On, read-only cards" }[uiCardsMode(c.env)]}</dd>
-<dt>Daily send cap</dt><dd>${cap} emails per account per day (send_message, reply and forward)</dd>
-<dt>Daily share cap</dt><dd>${DAILY_SHARE_CAP} share_file calls per account per day</dd>
-<dt>Write rate limit</dt><dd>${WRITE_RATE_LIMIT_PER_HOUR} write actions per account per hour</dd>
-<dt>Read rate limit</dt><dd>${readRateLimit(c.env)} read actions per account per hour</dd>
 <dt>Rename limit</dt><dd>${OWNER_RENAME_LIMIT_PER_HOUR} account renames per hour on these pages</dd>
 <dt>Owner session lifetime</dt><dd>${SESSION_TTL_SECONDS / 3600} hours, then you sign in again</dd>
 <dt>Linked accounts</dt><dd>${status ? `${accounts.length}${attention.relink.length ? `, ${attention.relink.length} needing re-login` : ""}` : "unavailable"}</dd>
@@ -806,6 +915,7 @@ app.get("/export.csv", async (c) => {
 
 	if (table === "usage") {
 		const usage = await Promise.all(status.accounts.map((account) => writeUsage(c.env, account.alias)));
+		const { limits } = await effectiveLimits(c.env, 0);
 		const shown = (count?: number) => count ?? "unavailable";
 		return csvResponse(
 			"usage",
@@ -816,13 +926,13 @@ app.get("/export.csv", async (c) => {
 					account.email,
 					status.attention.relink.includes(account.alias) ? "needs re-login" : "connected",
 					shown(usage[i]?.sendsToday),
-					dailySendCap(c.env),
+					limits.send,
 					shown(usage[i]?.writesThisHour),
-					WRITE_RATE_LIMIT_PER_HOUR,
+					limits.write,
 					shown(usage[i]?.readsThisHour),
-					readRateLimit(c.env),
+					limits.read,
 					shown(usage[i]?.sharesToday),
-					DAILY_SHARE_CAP,
+					limits.share,
 				]),
 			),
 		);
@@ -966,6 +1076,118 @@ app.post("/settings/allowed-clients/remove", async (c) => {
 	await auditOwnerChange(c.env, route, "remove_client_url", input.uri);
 	console.log(`${route} ok`);
 	return c.redirect("/settings?msg=removed", 303);
+});
+
+// ---------- Editable limits (owner-approved 2026-11-28) ----------
+
+/** Shared by set and reset: session + CSRF, a known limit name, then a FRESH read of the limits. */
+async function limitsPost(c: any, route: string) {
+	const gate = await requireOwnerPost(c, route);
+	if (gate instanceof Response) return gate;
+	const kind = gate.form.get("limit");
+	if (!isLimitKind(kind)) {
+		console.warn(`${route} denied: bad_limit`);
+		return renderMessagePage("Could not continue", "That is not one of the limits. Nothing was changed.", 400, undefined, "/settings");
+	}
+	// Never decide from a cached or fail-safe value: the audit row names the old one.
+	const current = await effectiveLimits(c.env as Env, 0);
+	if (!current.fresh) return limitsUnavailable(route);
+	return { current, form: gate.form, kind, session: gate.session };
+}
+
+const limitsUnavailable = (route: string) => {
+	console.error(`${route} error: limits_unavailable`);
+	return renderMessagePage(
+		"Could not continue",
+		"GoBridge could not read or save its limits. Nothing was changed. Try again in a moment.",
+		503,
+		undefined,
+		"/settings",
+	);
+};
+
+// Lowering a limit applies at once. Raising one above its default needs the
+// confirm step, which names the old and the new value; the confirm form
+// carries the old value it showed, so a stale confirmation is asked again.
+app.post("/settings/limits", async (c) => {
+	const route = "POST /settings/limits";
+	const input = await limitsPost(c, route);
+	if (input instanceof Response) return input;
+	const { current, form, kind } = input;
+	const text = LIMIT_TEXT[kind];
+	const ceiling = LIMIT_CEILINGS[kind];
+	const value = parseLimitValue(kind, form.get("value"));
+	if (value === null) {
+		console.warn(`${route} denied: bad_value`);
+		return renderMessagePage(
+			"Could not continue",
+			`The ${text.name} must be a whole number from 0 to ${ceiling}. Nothing was changed.`,
+			400,
+			undefined,
+			"/settings",
+		);
+	}
+	const oldValue = current.limits[kind];
+	if (value === oldValue) {
+		console.log(`${route} ok: unchanged`);
+		return c.redirect("/settings?msg=limit-same#limits", 303);
+	}
+	const raisesAboveDefault = value > oldValue && value > current.defaults[kind];
+	const confirmed = form.get("confirm") === "yes" && form.get("from") === String(oldValue);
+	if (raisesAboveDefault && !confirmed) {
+		const status = await loadOrNull(ownerStatus(c.env));
+		const csrf = escapeHtml(input.session.csrf);
+		console.log(`${route} ok: confirm_needed`);
+		return renderOwnerPage({
+			active: "/settings",
+			attention: status?.attention ?? fallbackAttention(c.env),
+			bodyHtml: `<section class="panel">
+<h2>Raise the ${text.name}?</h2>
+<p>This raises the ${text.name} from <strong>${oldValue}</strong> to <strong>${value}</strong> ${text.unit}, for every linked account. The default is ${current.defaults[kind]} and the ceiling is ${ceiling}.</p>
+<form method="post" action="/settings/limits">
+<input type="hidden" name="csrf_token" value="${csrf}">
+<input type="hidden" name="limit" value="${kind}">
+<input type="hidden" name="value" value="${value}">
+<input type="hidden" name="from" value="${oldValue}">
+<div class="actions"><button class="btn-primary" type="submit" name="confirm" value="yes">Yes, raise from ${oldValue} to ${value}</button>
+<a class="btn" href="/settings#limits">Cancel</a></div>
+</form>
+</section>`,
+			session: input.session,
+			title: "Settings",
+		});
+	}
+	try {
+		await writeLimitOverride(c.env, { limit: kind, newValue: value, oldValue }, value);
+	} catch (_e) {
+		return limitsUnavailable(route);
+	}
+	console.log(`${route} ok: ${value > oldValue ? "raised" : "lowered"}`);
+	return c.redirect("/settings?msg=limit-set#limits", 303);
+});
+
+// Reset deletes the override, so the limit is its default again. The default
+// is never above itself, so there is no confirm step.
+app.post("/settings/limits/reset", async (c) => {
+	const route = "POST /settings/limits/reset";
+	const input = await limitsPost(c, route);
+	if (input instanceof Response) return input;
+	const { current, kind } = input;
+	if (current.overrides[kind] === undefined) {
+		console.log(`${route} ok: unchanged`);
+		return c.redirect("/settings?msg=limit-same#limits", 303);
+	}
+	try {
+		await writeLimitOverride(
+			c.env,
+			{ limit: kind, newValue: current.defaults[kind], oldValue: current.limits[kind] },
+			null,
+		);
+	} catch (_e) {
+		return limitsUnavailable(route);
+	}
+	console.log(`${route} ok`);
+	return c.redirect("/settings?msg=limit-reset#limits", 303);
 });
 
 app.post("/logout", async (c) => {

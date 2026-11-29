@@ -336,6 +336,8 @@ describe("unauthenticated access", () => {
 			"/clients/revoke",
 			"/settings/allowed-clients",
 			"/settings/allowed-clients/remove",
+			"/settings/limits",
+			"/settings/limits/reset",
 		]) {
 			const res = await SELF.fetch(`${BASE}${path}`, { method: "POST", redirect: "manual" });
 			expect(res.status, path).toBe(403);

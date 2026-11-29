@@ -50,6 +50,7 @@ import {
 	recordAudit,
 	takeOwnerRename,
 	writesEnabled,
+	effectiveLimits,
 	writeUsage,
 } from "./guardrails";
 import {
@@ -211,14 +212,15 @@ async function accountModalHtml(
 ): Promise<string> {
 	const alias = escapeHtml(account.alias);
 	const csrf = escapeHtml(session.csrf);
-	const [usage, clients] = await Promise.all([
+	const [usage, { limits }, clients] = await Promise.all([
 		writeUsage(env, account.alias),
+		effectiveLimits(env),
 		accountClientsHtml(env, session, account),
 	]);
 	return modalHtml({
 		bodyHtml: `<section class="modal-section">
 <h3>Usage</h3>
-${usageMetersHtml(env, usage)}
+${usageMetersHtml(limits, usage)}
 </section>
 <section class="modal-section">
 <h3>AI clients</h3>

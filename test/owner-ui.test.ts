@@ -352,7 +352,7 @@ describe("/settings", () => {
 		expect(post.status).toBe(404);
 	});
 
-	it("shows read-only status; the allowed AI clients list is the only thing editable", async () => {
+	it("shows read-only status; only the allowed AI clients list and the four limits are editable", async () => {
 		mockGoogle();
 		await saveAccount(env, {
 			alias: "settings-acct",
@@ -378,12 +378,19 @@ describe("/settings", () => {
 		expect(html.split('id="activity"')[0]).not.toContain("<table");
 		expect(html).toContain("https://gobridge.test");
 		// Sign-out (twice: sidebar and top bar), the one "allow a redirect URL" form,
-		// and the All activity filter, which is a GET form and changes nothing.
-		expect(html.match(/<form /g)).toHaveLength(4);
-		expect(html.match(/<form [^>]*method="post"/gi)).toHaveLength(3);
+		// one form per limit (owner-approved 2026-11-28; no Reset form while every
+		// limit is at its default), and the All activity filter, which is a GET
+		// form and changes nothing.
+		expect(html.match(/<form /g)).toHaveLength(8);
+		expect(html.match(/<form [^>]*method="post"/gi)).toHaveLength(7);
+		expect(html.match(/<form [^>]*action="\/settings\/limits"/g)).toHaveLength(4);
 		expect(html).toContain('<form class="filters" method="get" action="/settings#activity">');
 		expect(html.match(/<input(?![^>]*type="hidden")[^>]*>/g)).toEqual([
 			'<input id="redirect_uri" type="url" name="redirect_uri" required maxlength="512" autocomplete="off">',
+			'<input type="number" name="value" value="25" min="0" max="100" step="1" required inputmode="numeric" aria-label="Daily send cap, 0 to 100">',
+			'<input type="number" name="value" value="10" min="0" max="50" step="1" required inputmode="numeric" aria-label="Daily share cap, 0 to 50">',
+			'<input type="number" name="value" value="60" min="0" max="300" step="1" required inputmode="numeric" aria-label="Write rate limit, 0 to 300">',
+			'<input type="number" name="value" value="300" min="0" max="1500" step="1" required inputmode="numeric" aria-label="Read rate limit, 0 to 1500">',
 			'<input type="checkbox" name="reads" value="show">',
 		]);
 		expect(html).toContain("<h2>Allowed AI clients</h2>");
