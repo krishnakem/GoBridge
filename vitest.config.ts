@@ -11,6 +11,8 @@ export default defineConfig(async () => ({
 					BASE_URL: "https://gobridge.test",
 					WRITES_ENABLED: "true",
 					DAILY_SEND_CAP: "25",
+					DAILY_SHARE_CAP: "10",
+					WRITE_RATE_LIMIT_PER_HOUR: "60",
 					READ_RATE_LIMIT_PER_HOUR: "300",
 					DIRECT_SEND_ENABLED: "true",
 					FORWARD_ENABLED: "true",
