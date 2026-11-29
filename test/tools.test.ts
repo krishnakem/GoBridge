@@ -5,7 +5,7 @@ import { saveAccount } from "../src/accounts";
 import { b64urlDecode, b64urlEncode } from "../src/crypto";
 import { LINK_SCOPES } from "../src/google";
 import { clearAccessTokenCache } from "../src/google-api";
-import { DAILY_SHARE_CAP, KILL_SWITCHES, listAudit } from "../src/guardrails";
+import { KILL_SWITCHES, LIMIT_DEFAULTS, listAudit } from "../src/guardrails";
 import { ALL_TOOLS, READ_TOOLS, registerTools, runTool, WRITE_TOOLS } from "../src/tools";
 import { findFreeSlots } from "../src/tools/calendar";
 import { normalizeDriveQuery, parseInZone, untrusted } from "../src/tools/common";
@@ -436,7 +436,7 @@ describe("send and share caps, recipients, attachments", () => {
 	it("caps share_file at 10 per account per day and audits fileId, recipient and role", async () => {
 		const { alias } = await linked();
 		const calls = mockGoogle();
-		expect(DAILY_SHARE_CAP).toBe(10);
+		expect(LIMIT_DEFAULTS.share).toBe(10);
 		for (let i = 0; i < 10; i++) {
 			expect((await call("share_file", { account: alias, fileId: "f1", emailAddress: `p${i}@example.com`, role: "commenter" })).isError, `share ${i}`).toBe(false);
 		}

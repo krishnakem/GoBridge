@@ -901,6 +901,7 @@ describe("settings: shared components and All activity", () => {
 		const settings = await (await get("/settings?account=copy-acct", owner.cookie)).text();
 		expect(settings.match(/<h2>[^<]+<\/h2>/g)).toEqual([
 			"<h2>Allowed AI clients</h2>",
+			"<h2>Limits</h2>",
 			"<h2>Usage by account</h2>",
 			"<h2>Status</h2>",
 			"<h2>All activity</h2>",

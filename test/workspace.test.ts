@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { saveAccount } from "../src/accounts";
 import { DRIVE_ACTIVITY_SCOPE, hasCurrentScopes, hasDriveActivityScope, LINK_SCOPES, TOOL_SCOPES } from "../src/google";
 import { clearAccessTokenCache } from "../src/google-api";
-import { DAILY_SHARE_CAP, listAudit } from "../src/guardrails";
+import { LIMIT_DEFAULTS, listAudit } from "../src/guardrails";
 import { ALL_TOOLS, runTool, WRITE_TOOLS } from "../src/tools";
 import { LIMITS, untrustedDeep } from "../src/tools/common";
 import { fitItems } from "../src/tools/docs";
@@ -403,7 +403,7 @@ describe("rule C: copy_sheet_to", () => {
 		const noWrite = { ...env, DRIVE_WRITE_ENABLED: "false" } as Env;
 		expect((await call("copy_sheet_to", WRITE_ARGS.copy_sheet_to(alias), { env: noWrite })).text).toContain("DRIVE_WRITE_ENABLED");
 		expect(calls).toHaveLength(0);
-		for (let i = 0; i < DAILY_SHARE_CAP - 1; i++) {
+		for (let i = 0; i < LIMIT_DEFAULTS.share - 1; i++) {
 			expect((await call("share_file", { account: alias, emailAddress: `p${i}@example.com`, fileId: "f1", role: "reader" })).isError, `share ${i}`).toBe(false);
 		}
 		expect((await call("copy_sheet_to", WRITE_ARGS.copy_sheet_to(alias))).isError).toBe(false);
