@@ -651,12 +651,12 @@ describe("get_card_status", () => {
 	it("exists only while cards are on, and is marked app-only", async () => {
 		const alias = await linked();
 		expect(toolsFor(withCards("off")).map((t) => t.name)).not.toContain("get_card_status");
-		expect(toolsFor(withCards("off"))).toHaveLength(72);
+		expect(toolsFor(withCards("off"))).toHaveLength(73);
 		for (const mode of ["read", "all"]) {
-			expect(toolsFor(withCards(mode))).toHaveLength(73);
+			expect(toolsFor(withCards(mode))).toHaveLength(74);
 			const registered: Record<string, any> = {};
 			registerTools({ registerTool: (name: string, config: any) => (registered[name] = config) } as any, withCards(mode), () => CLIENT);
-			expect(Object.keys(registered)).toHaveLength(73);
+			expect(Object.keys(registered)).toHaveLength(74);
 			expect(registered.get_card_status._meta).toEqual({ ui: { visibility: ["app"] } });
 			expect(registered.get_card_status.annotations).toEqual({ destructiveHint: false, openWorldHint: true, readOnlyHint: true });
 		}

@@ -892,8 +892,8 @@ describe("in-chat cards over /mcp", () => {
 		}
 
 		const { tools } = await rpc("tools/list");
-		// The 72 tools plus the cards' own get_card_status, which is marked app-only.
-		expect(tools).toHaveLength(73);
+		// The 73 tools plus the cards' own get_card_status, which is marked app-only.
+		expect(tools).toHaveLength(74);
 		expect(tools.find((t: { name: string }) => t.name === "get_card_status")._meta).toEqual({ ui: { visibility: ["app"] } });
 		const withCard = tools.filter((t: { _meta?: { ui?: { resourceUri?: string } } }) => t._meta?.ui?.resourceUri).map((t: { name: string }) => t.name);
 		expect(withCard.sort()).toEqual(CARD_TOOLS);

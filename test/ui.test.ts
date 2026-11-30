@@ -149,9 +149,9 @@ describe("UI_CARDS switch", () => {
 		for (const name of Object.keys(WRITE_CARDS)) expect(WRITE_TOOLS.some((t) => t.name === name), name).toBe(true);
 	});
 
-	it("keeps the 72 tools (28 reads, 44 writes)", () => {
-		expect(ALL_TOOLS).toHaveLength(72);
-		expect(READ_TOOLS).toHaveLength(28);
+	it("keeps the 73 tools (29 reads, 44 writes)", () => {
+		expect(ALL_TOOLS).toHaveLength(73);
+		expect(READ_TOOLS).toHaveLength(29);
 		expect(WRITE_TOOLS).toHaveLength(44);
 	});
 });
