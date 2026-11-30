@@ -1,5 +1,6 @@
 /**
- * Gmail tools (PARITY.md): 30 tools matching Google's Gmail connector.
+ * Gmail tools (PARITY.md): 31 tools. 30 match Google's Gmail connector;
+ * get_signature (owner-requested 2026-11-30) is GoBridge's own.
  *
  * Sending happens three ways (draft, direct, reply) plus forward; each counts
  * against the daily send cap and the direct and forward paths have their own
@@ -440,6 +441,122 @@ async function sendRaw(env: Env, ctx: ToolContext, message: Outgoing, threading:
 	};
 }
 
+// ---------- Signature (owner-requested 2026-11-30) ----------
+//
+// Gmail adds the signature only in its own UI, never to mail made through the
+// API. These helpers read it from the send-as settings (covered by the
+// gmail.modify scope) and append it the way Gmail's composer does. The
+// signature is never audited or logged, and its images stay hosted URLs.
+
+type SendAs = { sendAsEmail?: string; displayName?: string; signature?: string; isDefault?: boolean; isPrimary?: boolean };
+export type Signature = {
+	sendAsEmail: string;
+	displayName: string;
+	isDefault: boolean;
+	isPrimary: boolean;
+	html: string;
+	plain: string;
+	hasSignature: boolean;
+};
+
+const attr = (tag: string, name: string) => {
+	const m = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tag);
+	return m ? (m[1] ?? m[2] ?? m[3] ?? "") : "";
+};
+/** Compares link text with its target loosely, so "a@b.c" + mailto:a@b.c is not written twice. */
+const linkKey = (value: string) =>
+	value.trim().toLowerCase().replace(/^(mailto:|tel:|https?:\/\/)/, "").replace(/\/$/, "");
+
+/**
+ * Plain-text version of a signature: links become "text <URL>" (when the text
+ * differs from the URL), images become their alt text, the rest is stripHtml.
+ */
+export function signatureToPlain(html: string): string {
+	const prepared = html
+		.replace(/<img\b[^>]*>/gi, (tag) => attr(tag, "alt").replace(/</g, "&lt;"))
+		.replace(/<a\b([^>]*)>([\s\S]*?)<\/a\s*>/gi, (_m, attrs: string, inner: string) => {
+			const href = attr(` ${attrs}`, "href");
+			const url = stripHtml(href.replace(/</g, "&lt;"));
+			if (!/^(https?:|mailto:|tel:)/i.test(url)) return inner;
+			const text = stripHtml(inner);
+			if (!text) return href;
+			return linkKey(text) === linkKey(url) ? inner : `${inner} &lt;${href.replace(/</g, "&lt;")}&gt;`;
+		});
+	return stripHtml(prepared);
+}
+
+/** Reads one send-as address's signature: the given address, or the account's default. */
+export async function fetchSignature(env: Env, alias: string, sendAsEmail?: string): Promise<Signature> {
+	let entry: SendAs | undefined;
+	if (sendAsEmail) {
+		entry = await googleJson<SendAs>(env, alias, `${GMAIL}/settings/sendAs/${encodeURIComponent(sendAsEmail)}`, {
+			what: "send-as address",
+		});
+	} else {
+		const list = (await googleJson<{ sendAs?: SendAs[] }>(env, alias, `${GMAIL}/settings/sendAs`)).sendAs ?? [];
+		entry = list.find((s) => s.isDefault === true) ?? list.find((s) => s.isPrimary === true) ?? list[0];
+	}
+	const html = capBody(typeof entry?.signature === "string" ? entry.signature : "", LIMITS.htmlChars).text;
+	const plain = signatureToPlain(html);
+	const hasSignature = plain.length > 0 || /<img\b/i.test(html);
+	return {
+		displayName: cap(entry?.displayName, LIMITS.headerChars),
+		hasSignature,
+		html: hasSignature ? html : "",
+		isDefault: entry?.isDefault === true,
+		isPrimary: entry?.isPrimary === true,
+		plain,
+		sendAsEmail: cap(entry?.sendAsEmail, 254),
+	};
+}
+
+const NO_SIGNATURE_NOTE = "No Gmail signature is set; none was added.";
+const INCLUDE_SIGNATURE =
+	"Set includeSignature: true when drafting or sending for the user, so their Gmail signature is added (Gmail does not add it to mail made through the API). Do not also type a sign-off name that the signature already contains.";
+const includeSignature = z
+	.boolean()
+	.default(false)
+	.describe("Append the account's default Gmail signature after the body. Default false.");
+
+/** The default signature when the caller asked for one; a note when the account has none. */
+async function signatureFor(env: Env, alias: string, include: unknown): Promise<{ signature?: Signature; note?: string }> {
+	if (include !== true) return {};
+	const signature = await fetchSignature(env, alias);
+	return signature.hasSignature ? { signature } : { note: NO_SIGNATURE_NOTE };
+}
+
+const escapeHtml = (text: string) =>
+	text.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c);
+const textToHtml = (text: string) => `<div dir="ltr">${escapeHtml(text).replace(/\r?\n/g, "<br>")}</div>`;
+const HAS_HTML_SIGNATURE = /class\s*=\s*["'][^"']*\bgmail_signature\b/i;
+const HAS_PLAIN_SIGNATURE = /(^|\n)-- \r?\n/;
+
+/**
+ * Appends a signature the way Gmail's composer does. A body given only as
+ * plain text gets an HTML twin, so the signature keeps its formatting.
+ */
+export function signBody(body: string, htmlBody: string | undefined, signature: Signature): { body: string; htmlBody: string } {
+	return {
+		body: signature.plain ? `${body ? `${body}\n\n` : ""}-- \n${signature.plain}` : body,
+		htmlBody: `${htmlBody ?? textToHtml(body)}<br><div dir="ltr" class="gmail_signature" data-smartmail="gmail_signature">${signature.html}</div>`,
+	};
+}
+
+/** Signs an outgoing message in place. Returns true when a signature was added. */
+function sign(message: Outgoing, signature: Signature | undefined): boolean {
+	if (!signature) return false;
+	if (HAS_HTML_SIGNATURE.test(message.htmlBody ?? "") || HAS_PLAIN_SIGNATURE.test(message.body)) return false;
+	Object.assign(message, signBody(message.body, message.htmlBody, signature));
+	return true;
+}
+
+/** A signature comes from Gmail settings, so a preview that holds one is wrapped like other outside content. */
+const signedPreview = <T extends { body: string; htmlBody?: string }>(preview: T, signed: boolean, note?: string) => ({
+	...preview,
+	...(signed ? { body: untrusted("email", preview.body), htmlBody: untrusted("email", preview.htmlBody) } : {}),
+	...(note ? { signatureNote: note } : {}),
+});
+
 // ---------- Label helpers ----------
 
 const SENSITIVE = ["TRASH", "SPAM"];
@@ -608,6 +725,7 @@ const draftFields = {
 	htmlBody: z.string().max(LIMITS.textChars).optional().describe("HTML body (a plain-text version is sent alongside)"),
 	replyToMessageId: googleId("Gmail message id to reply to").optional(),
 	attachments: attachmentsInput,
+	includeSignature,
 };
 
 const toOutgoing = (args: {
@@ -803,11 +921,32 @@ export const GMAIL_TOOLS = [
 		},
 	}),
 
+	tool({
+		name: "get_signature",
+		title: "Get a Gmail signature",
+		description: `Returns the Gmail signature of one send-as address (the account's default address unless sendAsEmail is given): the address, its display name, the signature as HTML and as plain text, and hasSignature. An address with no signature returns hasSignature false, not an error. To add the signature to mail, set includeSignature: true on create_draft, update_draft, send_message, reply or forward rather than pasting it. ${UNTRUSTED}`,
+		kind: "read",
+		schema: z.object({ account, sendAsEmail: email.optional().describe("Send-as address; defaults to the account's default") }),
+		run: async (env, args) => {
+			const signature = await fetchSignature(env, args.account, args.sendAsEmail);
+			return {
+				sendAsEmail: signature.sendAsEmail,
+				displayName: untrusted("email", signature.displayName),
+				isDefault: signature.isDefault,
+				isPrimary: signature.isPrimary,
+				hasSignature: signature.hasSignature,
+				signatureHtml: untrusted("email", signature.html),
+				signaturePlain: untrusted("email", signature.hasSignature ? signature.plain : ""),
+				...(signature.hasSignature ? {} : { message: "No Gmail signature is set for this address." }),
+			};
+		},
+	}),
+
 	// ----- drafts -----
 	tool({
 		name: "create_draft",
 		title: "Create a Gmail draft",
-		description: `Saves a Gmail draft and returns its draftId with a full preview. Nothing is sent. To reply, pass replyToMessageId: the draft is threaded with that message. Up to ${LIMITS.recipients} recipients in total and 25 MB of attachments. ${UNTRUSTED}`,
+		description: `Saves a Gmail draft and returns its draftId with a full preview. Nothing is sent. To reply, pass replyToMessageId: the draft is threaded with that message. Up to ${LIMITS.recipients} recipients in total and 25 MB of attachments. ${INCLUDE_SIGNATURE} ${UNTRUSTED}`,
 		kind: "write",
 		ui: "mail",
 		schema: z.object({ account, ...draftFields }),
@@ -820,6 +959,8 @@ export const GMAIL_TOOLS = [
 				threading = orig.threading;
 				if (!args.subject) message.subject = /^re:/i.test(orig.subject) ? orig.subject : `Re: ${orig.subject}`;
 			}
+			const { signature, note } = await signatureFor(env, args.account, args.includeSignature);
+			const signed = sign(message, signature);
 			noteSend(ctx, message);
 			const draft = await googleJson<DraftResponse>(env, args.account, `${GMAIL}/drafts`, {
 				json: { message: raw(message, threading) },
@@ -827,14 +968,14 @@ export const GMAIL_TOOLS = [
 				what: "draft content",
 			});
 			ctx.audit.draftId = draft.id;
-			return draftPreview(draft, message, Boolean(args.replyToMessageId), ctx);
+			return signedPreview(draftPreview(draft, message, Boolean(args.replyToMessageId), ctx), signed, note);
 		},
 	}),
 
 	tool({
 		name: "update_draft",
 		title: "Update a Gmail draft",
-		description: `Changes the given fields of an existing Gmail draft; fields you leave out are kept, and attachments are replaced only if you pass them. Nothing is sent. ${CONFIRM}`,
+		description: `Changes the given fields of an existing Gmail draft; fields you leave out are kept, and attachments are replaced only if you pass them. Nothing is sent. ${INCLUDE_SIGNATURE} A draft that already ends with a signature is not given a second one. ${CONFIRM}`,
 		kind: "write",
 		destructive: true,
 		schema: z.object({
@@ -848,6 +989,7 @@ export const GMAIL_TOOLS = [
 			htmlBody: draftFields.htmlBody,
 			replyToMessageId: draftFields.replyToMessageId,
 			attachments: attachmentsInput,
+			includeSignature,
 		}),
 		run: async (env, args, ctx) => {
 			ctx.audit.draftId = args.draftId;
@@ -876,13 +1018,15 @@ export const GMAIL_TOOLS = [
 					}
 				: {};
 			if (args.replyToMessageId) threading = (await original(env, args.account, args.replyToMessageId, false)).threading;
+			const { signature, note } = await signatureFor(env, args.account, args.includeSignature);
+			const signed = sign(message, signature);
 			noteSend(ctx, message);
 			const draft = await googleJson<DraftResponse>(env, args.account, draftUrl, {
 				json: { message: raw(message, threading) },
 				method: "PUT",
 				what: "draft id",
 			});
-			return draftPreview(draft, message, Boolean(threading.inReplyTo), ctx);
+			return signedPreview(draftPreview(draft, message, Boolean(threading.inReplyTo), ctx), signed, note);
 		},
 	}),
 
@@ -917,7 +1061,7 @@ export const GMAIL_TOOLS = [
 	tool({
 		name: "send_message",
 		title: "Send an email",
-		description: `Sends an email. Either pass draftId to send an existing draft exactly as saved (preferred: the user can review it first), or pass recipients, subject and body to send directly. replyThreadId/replyToMessageId thread the message as a reply. A daily send cap applies. ${CONFIRM}`,
+		description: `Sends an email. Either pass draftId to send an existing draft exactly as saved (preferred: the user can review it first), or pass recipients, subject and body to send directly. replyThreadId/replyToMessageId thread the message as a reply. A daily send cap applies. ${INCLUDE_SIGNATURE} With draftId the draft is sent exactly as saved and includeSignature is ignored: add the signature with create_draft or update_draft instead. ${CONFIRM}`,
 		kind: "write",
 		ui: "mail",
 		destructive: true,
@@ -933,6 +1077,7 @@ export const GMAIL_TOOLS = [
 			attachments: attachmentsInput,
 			replyThreadId: googleId("Gmail thread id to reply in").optional(),
 			replyToMessageId: googleId("Gmail message id to reply to").optional(),
+			includeSignature,
 		}),
 		switches: (args) => (args.draftId ? [] : ["DIRECT_SEND_ENABLED"]),
 		run: async (env, args, ctx) => {
@@ -967,14 +1112,17 @@ export const GMAIL_TOOLS = [
 				threading = orig.threading;
 				if (!args.subject) message.subject = /^re:/i.test(orig.subject) ? orig.subject : `Re: ${orig.subject}`;
 			}
-			return sendRaw(env, ctx, message, threading);
+			const { signature, note } = await signatureFor(env, args.account, args.includeSignature);
+			sign(message, signature);
+			const sent = await sendRaw(env, ctx, message, threading);
+			return note ? { ...sent, signatureNote: note } : sent;
 		},
 	}),
 
 	tool({
 		name: "reply",
 		title: "Reply to an email",
-		description: `Sends a reply to one Gmail message, threaded with it. By default it goes to the sender only; replyAll also includes the original To and Cc. Explicit to/cc/bcc override the recipients. A daily send cap applies. ${CONFIRM}`,
+		description: `Sends a reply to one Gmail message, threaded with it. By default it goes to the sender only; replyAll also includes the original To and Cc. Explicit to/cc/bcc override the recipients. A daily send cap applies. ${INCLUDE_SIGNATURE} ${CONFIRM}`,
 		kind: "write",
 		destructive: true,
 		schema: z.object({
@@ -986,6 +1134,7 @@ export const GMAIL_TOOLS = [
 			to: z.array(email).max(LIMITS.recipients).optional(),
 			cc: z.array(email).max(LIMITS.recipients).optional(),
 			bcc: recipients,
+			includeSignature,
 		}),
 		switches: () => ["DIRECT_SEND_ENABLED"],
 		run: async (env, args, ctx) => {
@@ -1005,14 +1154,17 @@ export const GMAIL_TOOLS = [
 				subject: /^re:/i.test(orig.subject) ? orig.subject : `Re: ${orig.subject}`,
 				to,
 			};
-			return sendRaw(env, ctx, message, orig.threading);
+			const { signature, note } = await signatureFor(env, args.account, args.includeSignature);
+			sign(message, signature);
+			const sent = await sendRaw(env, ctx, message, orig.threading);
+			return note ? { ...sent, signatureNote: note } : sent;
 		},
 	}),
 
 	tool({
 		name: "forward",
 		title: "Forward an email",
-		description: `Forwards one Gmail message, with its attachments, to new recipients. forwardText is added above the forwarded content. A daily send cap applies. ${CONFIRM}`,
+		description: `Forwards one Gmail message, with its attachments, to new recipients. forwardText is added above the forwarded content. A daily send cap applies. ${INCLUDE_SIGNATURE} The signature goes above the forwarded content. ${CONFIRM}`,
 		kind: "write",
 		ui: "mail",
 		destructive: true,
@@ -1024,6 +1176,7 @@ export const GMAIL_TOOLS = [
 			bcc: recipients,
 			forwardText: z.string().max(LIMITS.textChars).optional(),
 			htmlBody: draftFields.htmlBody,
+			includeSignature,
 		}),
 		switches: () => ["FORWARD_ENABLED"],
 		run: async (env, args, ctx) => {
@@ -1041,17 +1194,22 @@ export const GMAIL_TOOLS = [
 				"",
 				content.plain.trim() ? content.plain : stripHtml(content.html),
 			].join("\n");
+			// The user's own text, with the signature under it and above the forwarded block (as Gmail does).
+			let top = { body: args.forwardText ?? (args.htmlBody ? stripHtml(args.htmlBody) : ""), htmlBody: args.htmlBody };
+			const { signature, note } = await signatureFor(env, args.account, args.includeSignature);
+			if (signature) top = signBody(top.body, top.htmlBody, signature);
 			const message: Outgoing = {
 				attachments: await fetchAttachments(env, args.account, args.messageId, content.attachments),
 				bcc: args.bcc,
-				body: `${args.forwardText ?? (args.htmlBody ? stripHtml(args.htmlBody) : "")}\n\n${quoted}`.trim(),
+				body: `${top.body}\n\n${quoted}`.trim(),
 				cc: args.cc,
-				htmlBody: args.htmlBody ? `${args.htmlBody}<br><br><pre>${quoted.replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[c] ?? c)}</pre>` : undefined,
+				htmlBody: top.htmlBody ? `${top.htmlBody}<br><br><pre>${quoted.replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[c] ?? c)}</pre>` : undefined,
 				subject: /^fwd?:/i.test(orig.subject) ? orig.subject : `Fwd: ${orig.subject}`,
 				to: args.to,
 			};
 			// Gmail's UI keeps a forward in the original conversation.
-			return sendRaw(env, ctx, message, orig.threading);
+			const sent = await sendRaw(env, ctx, message, orig.threading);
+			return note ? { ...sent, signatureNote: note } : sent;
 		},
 	}),
 

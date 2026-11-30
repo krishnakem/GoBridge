@@ -113,7 +113,7 @@ export const CARD_STATUS_TOOL = tool({
 	},
 });
 
-/** The tools this deployment exposes: the 72, plus get_card_status while cards are on. */
+/** The tools this deployment exposes: the 73, plus get_card_status while cards are on. */
 export function toolsFor(env: Env): ToolDef[] {
 	return uiCardsMode(env) === "off" ? ALL_TOOLS : [...ALL_TOOLS, CARD_STATUS_TOOL];
 }
