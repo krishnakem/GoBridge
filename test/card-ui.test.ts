@@ -17,6 +17,7 @@ import {
 	RESERVED_ALIASES,
 	saveAccount,
 } from "../src/accounts";
+import { ACTIVITY_ROW_LIMIT } from "../src/components";
 import { aliasSpans, allActivity, clientStats, countActivity, listActivity } from "../src/activity";
 import { ROW_LIMIT } from "../src/components";
 import { csvCell, csvDocument } from "../src/csv";
@@ -869,14 +870,14 @@ describe("AI clients page", () => {
 			},
 			listUserGrants: async () => ({ items: [] }),
 		};
-		for (const page of ["/clients", "/settings"]) {
+		for (const page of ["/clients", "/activity"]) {
 			const res = await OwnerPages.fetch(new Request(`${BASE}${page}`, { headers: { Cookie: owner.cookie } }), {
 				...env,
 				OAUTH_PROVIDER: helpers,
 			} as any);
 			expect(res.status, page).toBe(200);
 			const html = await res.text();
-			// Settings no longer lists apps: it still renders, with its filter and no error.
+			// Activity does not list apps: it still renders, with its filter and no error.
 			if (page === "/clients") {
 				expect(html).toContain("Could not load your AI clients");
 				expect(html).toContain('<a class="btn" href="/clients">Retry</a>');
@@ -888,7 +889,7 @@ describe("AI clients page", () => {
 	});
 });
 
-describe("settings: shared components and All activity", () => {
+describe("settings and activity: shared components", () => {
 	it("orders the sections, drops the duplicate app list, and shows no removed copy anywhere", async () => {
 		mockGoogle();
 		await account("copy-acct");
@@ -898,13 +899,13 @@ describe("settings: shared components and All activity", () => {
 		await row("audit_writes", { alias: "copy-old", clientId: "owner", tool: "rename_account", ts: "2026-11-02T10:00:00.000Z", meta: { newAlias: "copy-acct" } });
 		const key = await groupKey({ clientName: "Copy App", redirectUris: ["https://copy.example/cb"] });
 		const owner = await signIn("/settings");
-		const settings = await (await get("/settings?account=copy-acct", owner.cookie)).text();
+		const settings = await (await get("/settings", owner.cookie)).text();
+		const activity = await (await get("/activity?account=copy-acct", owner.cookie)).text();
 		expect(settings.match(/<h2>[^<]+<\/h2>/g)).toEqual([
 			"<h2>Allowed AI clients</h2>",
 			"<h2>Limits</h2>",
 			"<h2>Usage by account</h2>",
 			"<h2>Status</h2>",
-			"<h2>All activity</h2>",
 		]);
 		expect(settings).not.toContain("/clients?open=");
 		expect(settings).not.toContain('action="/clients/revoke"');
@@ -915,6 +916,7 @@ describe("settings: shared components and All activity", () => {
 			await (await get(`/clients?open=${key}`, owner.cookie)).text(),
 			await (await get("/link", owner.cookie)).text(),
 			await (await get("/link?open=copy-acct", owner.cookie)).text(),
+			activity,
 		];
 		for (const html of pages) {
 			for (const gone of [
@@ -942,7 +944,7 @@ describe("settings: shared components and All activity", () => {
 		expect(pages[4]).toContain('<summary class="btn btn-danger" aria-label="Unlink copy-acct">Unlink</summary>');
 		// History across the rename is still followed, just not announced.
 		expect(pages[4]).toContain("<strong>Copy App</strong>");
-		expect(settings.split('id="activity"')[1]).toContain("<strong>create_draft</strong>");
+		expect(activity.split('id="activity"')[1]).toContain("<strong>create_draft</strong>");
 		await deleteAccount(env, "copy-acct");
 	});
 
@@ -964,7 +966,7 @@ describe("settings: shared components and All activity", () => {
 		await deleteAccount(env, "relink-me");
 	});
 
-	it("filters by client and account, shows 5 rows with a CSV of the rest, and keeps recipients behind a per-row expand", async () => {
+	it("filters by client and account, shows 50 rows with a CSV of the rest, and keeps recipients behind a per-row expand", async () => {
 		mockGoogle();
 		await account("act-one");
 		await account("act-two");
@@ -976,7 +978,7 @@ describe("settings: shared components and All activity", () => {
 		await recordAudit(env, { alias: "act-two", clientId: "act-other", clientName: "Someone Else", meta: {}, outcome: "ok", tool: "create_label" });
 		const owner = await signIn("/settings");
 		const activity = async (query: string) =>
-			(await (await get(`/settings${query}`, owner.cookie)).text()).split('id="activity"')[1];
+			(await (await get(`/activity${query}`, owner.cookie)).text()).split('id="activity"')[1];
 
 		const all = await activity("");
 		expect(all).toContain("<strong>send_message</strong>");
@@ -1000,23 +1002,23 @@ describe("settings: shared components and All activity", () => {
 		expect(ownerOnly).not.toContain("<strong>send_message</strong>");
 
 		// Unknown or hostile filter values are ignored, never echoed, never an error.
-		const res = await get(`/settings?client=${encodeURIComponent("<script>alert(1)</script>")}&account=zz-not-linked&page=-5`, owner.cookie);
+		const res = await get(`/activity?client=${encodeURIComponent("<script>alert(1)</script>")}&account=zz-not-linked&page=-5`, owner.cookie);
 		expect(res.status).toBe(200);
 		const hostile = await res.text();
 		expect(hostile).not.toContain("alert(1)");
 		expect(hostile).not.toContain("zz-not-linked");
 		expect(hostile.split('id="activity"')[1]).toContain("<strong>send_message</strong>");
 
-		// Only the newest 5 rows are shown; the CSV link carries the same filters.
+		// Only the newest 50 rows are shown; the CSV link carries the same filters.
 		const few = await activity(`?client=${key}`);
 		expect(few.match(/<tr>\n<td class="muted nowrap">/g)).toHaveLength(2);
 		expect(few).toContain(`<div class="list-foot"><a class="btn" href="/export.csv?table=activity&amp;client=${key}" download>Download CSV</a></div>`);
-		for (let i = 0; i < 9; i++) {
+		for (let i = 0; i < ACTIVITY_ROW_LIMIT + 4; i++) {
 			await recordAudit(env, { alias: "act-one", clientId, clientName: "Activity App", meta: {}, outcome: "ok", tool: "create_draft" });
 		}
 		const many = await activity(`?client=${key}&account=act-one&reads=show`);
-		expect(many.match(/<tr>\n<td class="muted nowrap">/g)).toHaveLength(ROW_LIMIT);
-		expect(many).toContain(`<a class="btn" href="/export.csv?table=activity&amp;account=act-one&amp;client=${key}&amp;reads=show" download>Download CSV</a><span class="muted small">Showing 5 of 10</span>`);
+		expect(many.match(/<tr>\n<td class="muted nowrap">/g)).toHaveLength(ACTIVITY_ROW_LIMIT);
+		expect(many).toContain(`<a class="btn" href="/export.csv?table=activity&amp;account=act-one&amp;client=${key}&amp;reads=show" download>Download CSV</a><span class="muted small">Showing 50 of 55</span>`);
 		expect(many).not.toContain("Older");
 		expect(many).not.toContain("page=");
 		await deleteAccount(env, "act-one");
@@ -1031,13 +1033,36 @@ describe("settings: shared components and All activity", () => {
 			AUDIT_DB: { prepare: () => ({ all: () => Promise.reject(new Error("d1 exploded")), bind() { return this; } }) },
 			OAUTH_PROVIDER: { listClients: async () => ({ items: [] }), listUserGrants: async () => ({ items: [] }) },
 		};
-		const res = await OwnerPages.fetch(new Request(`${BASE}/settings`, { headers: { Cookie: owner.cookie } }), broken as any);
+		const res = await OwnerPages.fetch(new Request(`${BASE}/activity`, { headers: { Cookie: owner.cookie } }), broken as any);
 		expect(res.status).toBe(200);
 		const html = await res.text();
 		expect(html).toContain("Could not load the activity log");
-		expect(html).toContain('<a class="btn" href="/settings#activity">Retry</a>');
-		expect(html).toContain("The allowed list could not be read just now");
+		expect(html).toContain('<a class="btn" href="/activity">Retry</a>');
 		expect(html).not.toContain("d1 exploded");
+		const settings = await OwnerPages.fetch(new Request(`${BASE}/settings`, { headers: { Cookie: owner.cookie } }), broken as any);
+		expect(settings.status).toBe(200);
+		expect(await settings.text()).toContain("The allowed list could not be read just now");
+	});
+
+	it("shows a brand logo only for a client whose redirect URLs prove it, and a letter otherwise", async () => {
+		mockGoogle();
+		const real = await register("Claude", ["https://claude.ai/api/mcp/auth_callback"]);
+		const fake = await register("Claude", ["https://fake-logo.example/cb"]);
+		const write = (clientId: string, tool: string) =>
+			recordAudit(env, { alias: "logo-acct", clientId, clientName: "Claude", meta: {}, outcome: "ok", tool });
+		await write(real, "create_draft");
+		await write(fake, "create_label");
+		await write("logo-gone", "trash_thread");
+		const owner = await signIn("/activity");
+		const html = await (await get("/activity", owner.cookie)).text();
+		const rowOf = (tool: string) => html.split("<tr>").find((part) => part.includes(`<strong>${tool}</strong>`))!;
+		expect(rowOf("create_draft")).toMatch(/<div class="client-cell"><span class="client-logo"><svg class="logo-claude"[^]*<div>Claude<\/div>/);
+		for (const tool of ["create_label", "trash_thread"]) {
+			expect(rowOf(tool), tool).not.toContain("<svg");
+			expect(rowOf(tool), tool).toContain('<span class="client-logo" aria-hidden="true">C</span>');
+		}
+		expect(rowOf("create_label")).toContain("Unverified");
+		expect(rowOf("trash_thread")).toContain("No longer registered");
 	});
 });
 
@@ -1049,7 +1074,7 @@ describe("gates on every changed endpoint", () => {
 		["/clients/revoke", { group: "AAAAAAAAAAAAAAAA", confirm: "yes" }],
 		["/clients/revoke", { group: "leftover", confirm: "yes" }],
 	];
-	const PAGES = ["/link?open=gate-acct", "/clients?open=AAAAAAAAAAAAAAAA", "/settings?client=owner&account=gate-acct&reads=show", "/audit"];
+	const PAGES = ["/link?open=gate-acct", "/clients?open=AAAAAAAAAAAAAAAA", "/settings", "/activity?client=owner&account=gate-acct&reads=show", "/audit"];
 
 	it("gives no content and changes nothing without the owner's session", async () => {
 		mockGoogle();
@@ -1081,7 +1106,7 @@ describe("gates on every changed endpoint", () => {
 		mockGoogle();
 		const owner = await signIn();
 		const other = { ...env, ALLOWED_EMAIL: "someone-else@example.com" } as any;
-		for (const page of ["/clients", "/settings", "/audit"]) {
+		for (const page of ["/clients", "/activity", "/settings", "/audit"]) {
 			const res = await OwnerPages.fetch(new Request(`${BASE}${page}`, { headers: { Cookie: owner.cookie }, redirect: "manual" }), other);
 			expect(res.status, page).toBe(302);
 		}

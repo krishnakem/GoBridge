@@ -73,8 +73,8 @@ async function refuseUnlistedClient(
 // Health check: no data, no auth.
 app.get("/health", (c) => c.text("ok"));
 
-// The bare worker URL: a fixed, public landing page (logo, one sentence, a
-// "Manage" link to /link) whose <head> names the icons and the web manifest,
+// The bare worker URL: a fixed, public sign-in page (logo, name, a
+// "Sign In With Google" link to /link) whose <head> names the icons and the web manifest,
 // so favicon crawlers find the GoBridge logo. No session lookup, no cookies,
 // no owner data, no logging. GET (and HEAD) only; every other method is 404.
 app.get("/", () => renderLandingPage());

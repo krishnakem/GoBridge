@@ -11,7 +11,7 @@ import { APP_CSS, ICON_LINKS_HTML, iconHref, MENU_JS } from "../src/static-asset
 const BASE = "https://gobridge.test";
 const OWNER_CLAIMS = { sub: "owner-sub-1", email: "owner@example.com", email_verified: true };
 const OWNER_PICTURE = "https://lh3.googleusercontent.com/a/owner-picture=s96-c";
-const OWNER_PAGES = ["/link", "/clients", "/settings"];
+const OWNER_PAGES = ["/link", "/clients", "/activity", "/settings"];
 const pictureImg = (size: number) =>
 	`<img class="avatar-img" src="${OWNER_PICTURE}" alt="" width="${size}" height="${size}" referrerpolicy="no-referrer">`;
 const PICTURE_IMG = pictureImg(32);
@@ -94,7 +94,7 @@ describe("owner page layout and account menu", () => {
 			expect(html).toContain('role="separator"');
 			// Without a name, the sidebar trigger shows the email.
 			expect(html).toContain('<span class="account-label">owner@example.com</span>');
-			for (const item of ["/link", "/clients", "/settings"]) {
+			for (const item of OWNER_PAGES) {
 				// Navigation links (sidebar + tab bar) start with their icon.
 				expect(html.match(new RegExp(`<a href="${item}"(?: aria-current="page")?><svg`, "g")), item).toHaveLength(2);
 				expect(html).not.toContain('<a href="/audit"');
@@ -339,6 +339,81 @@ describe("static assets", () => {
 	});
 });
 
+describe("theme", () => {
+	const choose = (cookie: string | undefined, fields: Record<string, string>) =>
+		SELF.fetch(`${BASE}/theme`, {
+			body: new URLSearchParams(fields),
+			headers: { Origin: BASE, ...(cookie ? { Cookie: cookie } : {}) },
+			method: "POST",
+			redirect: "manual",
+		});
+
+	it("remembers the choice in its own cookie and draws every owner page in it", async () => {
+		mockGoogle();
+		const owner = await signIn();
+		for (const theme of ["dark", "light"]) {
+			const res = await choose(owner.cookie, { csrf_token: owner.csrf, page: "/clients", theme });
+			expect(res.status).toBe(303);
+			expect(res.headers.get("Location")).toBe("/clients");
+			const [set] = res.headers.getSetCookie();
+			expect(set).toMatch(new RegExp(`^__Host-GOBRIDGE_THEME=${theme}; HttpOnly; Secure; Path=/; SameSite=Lax; Max-Age=\\d+$`));
+			const cookie = `${owner.cookie}; ${set.split(";")[0]}`;
+			for (const page of OWNER_PAGES) {
+				expect(await (await get(page, cookie)).text(), page).toContain(`<html lang="en" data-theme="${theme}">`);
+			}
+		}
+		// No choice yet: no data-theme, so the stylesheet follows the device.
+		const fresh = await (await get("/settings", owner.cookie)).text();
+		expect(fresh).toContain('<html lang="en">');
+		expect(fresh).toContain('action="/theme"');
+		expect(fresh).not.toContain("Appearance");
+	});
+
+	it("answers the script with an empty 204, and never redirects off the owner pages", async () => {
+		mockGoogle();
+		const owner = await signIn();
+		const stay = await choose(owner.cookie, { csrf_token: owner.csrf, stay: "yes", theme: "dark" });
+		expect(stay.status).toBe(204);
+		expect(stay.headers.getSetCookie()[0]).toContain("__Host-GOBRIDGE_THEME=dark;");
+		for (const page of ["https://evil.example", "//evil.example", "/authorize"]) {
+			const res = await choose(owner.cookie, { csrf_token: owner.csrf, page, theme: "dark" });
+			expect(res.headers.get("Location")).toBe("/link");
+		}
+	});
+
+	it("needs the owner session, a CSRF token and a known theme", async () => {
+		mockGoogle();
+		const owner = await signIn();
+		for (const res of [
+			await choose(undefined, { csrf_token: owner.csrf, theme: "dark" }),
+			await choose(owner.cookie, { theme: "dark" }),
+			await choose(owner.cookie, { csrf_token: owner.csrf, theme: "sepia" }),
+		]) {
+			expect(res.status).toBeGreaterThanOrEqual(400);
+			expect(res.headers.getSetCookie().join()).not.toContain("THEME");
+		}
+		expect((await get("/theme", owner.cookie)).status).toBe(404);
+	});
+
+	it("never writes an edited cookie into the page, and public pages ignore it", async () => {
+		mockGoogle();
+		const owner = await signIn();
+		const html = await (await get("/settings", `${owner.cookie}; __Host-GOBRIDGE_THEME="><script>x`)).text();
+		expect(html).not.toContain("<script>x");
+		for (const page of ["/", "/signed-out"]) {
+			expect(await (await get(page, "__Host-GOBRIDGE_THEME=dark")).text()).toContain('<html lang="en">');
+		}
+	});
+
+	it("gives both themes the same set of colours", () => {
+		const names = (block: string) => [...block.matchAll(/(--[a-z0-9-]+):/g)].map((m) => m[1]).sort();
+		const light = names(APP_CSS.match(/^:root\{([^}]*)\}/)![1]);
+		const dark = names(APP_CSS.match(/:root\[data-theme=dark\]\{([^}]*)\}/)![1]);
+		expect(dark).toEqual(light);
+		for (const [, used] of APP_CSS.matchAll(/var\((--[a-z0-9-]+)\)/g)) expect(light, used).toContain(used);
+	});
+});
+
 describe("/settings", () => {
 	it("requires an owner session", async () => {
 		const res = await get("/settings");
@@ -374,24 +449,23 @@ describe("/settings", () => {
 		expect(html).toContain("settings-acct");
 		// Usage is one card per account, each count a meter filled in tenths.
 		expect(html).toContain('<span>Emails sent today (UTC)</span><span>3 of 25</span></span><span class="meter-track"><span class="meter-fill meter-1"></span>');
-		// Usage is cards, not a table (the only table on the page is All activity).
-		expect(html.split('id="activity"')[0]).not.toContain("<table");
+		// Usage is cards, not a table; the activity log is on its own page.
+		expect(html).not.toContain("<table");
+		expect(html).not.toContain('id="activity"');
 		expect(html).toContain("https://gobridge.test");
 		// Sign-out (twice: sidebar and top bar), the one "allow a redirect URL" form,
-		// one form per limit (owner-approved 2026-11-28; no Reset form while every
-		// limit is at its default), and the All activity filter, which is a GET
-		// form and changes nothing.
+		// and one form per limit (owner-approved 2026-11-28; no Reset form while
+		// every limit is at its default).
+		// Plus the sun / moon button, which is on every owner page.
 		expect(html.match(/<form /g)).toHaveLength(8);
-		expect(html.match(/<form [^>]*method="post"/gi)).toHaveLength(7);
+		expect(html.match(/<form [^>]*method="post"/gi)).toHaveLength(8);
 		expect(html.match(/<form [^>]*action="\/settings\/limits"/g)).toHaveLength(4);
-		expect(html).toContain('<form class="filters" method="get" action="/settings#activity">');
 		expect(html.match(/<input(?![^>]*type="hidden")[^>]*>/g)).toEqual([
 			'<input id="redirect_uri" type="url" name="redirect_uri" required maxlength="512" autocomplete="off">',
 			'<input type="number" name="value" value="25" min="0" max="100" step="1" required inputmode="numeric" aria-label="Daily send cap, 0 to 100">',
 			'<input type="number" name="value" value="10" min="0" max="50" step="1" required inputmode="numeric" aria-label="Daily share cap, 0 to 50">',
 			'<input type="number" name="value" value="60" min="0" max="300" step="1" required inputmode="numeric" aria-label="Write rate limit, 0 to 300">',
 			'<input type="number" name="value" value="300" min="0" max="1500" step="1" required inputmode="numeric" aria-label="Read rate limit, 0 to 1500">',
-			'<input type="checkbox" name="reads" value="show">',
 		]);
 		expect(html).toContain("<h2>Allowed AI clients</h2>");
 		expect(html).toContain("The list is empty, so no AI client can connect.");
@@ -402,29 +476,32 @@ describe("/settings", () => {
 	});
 });
 
-describe("All activity read filter (was /audit)", () => {
+describe("/activity read filter (was /audit)", () => {
 	it("hides reads by default and shows them, without content, when asked", async () => {
 		mockGoogle();
 		await runReadTool(env, "list_accounts", {}, { clientId: "client-filter-1", clientName: "Filter Client" });
-		const owner = await signIn("/settings");
+		const owner = await signIn("/activity");
 
-		// /audit is an owner-only redirect to All activity; it serves no content itself.
+		// /audit is an owner-only redirect to the Activity page; it serves no content itself.
 		const anonymous = await get("/audit");
 		expect(new URL(anonymous.headers.get("Location")!).hostname).toBe("accounts.google.com");
 		const moved = await get("/audit", owner.cookie);
 		expect(moved.status).toBe(302);
-		expect(moved.headers.get("Location")).toBe("/settings#activity");
+		expect(moved.headers.get("Location")).toBe("/activity");
 		expect(await moved.text()).toBe("");
 		expect((await get("/audit?reads=show", owner.cookie)).headers.get("Location")).toBe(
-			"/settings?reads=show#activity",
+			"/activity?reads=show",
 		);
 
-		const hidden = await (await get("/settings", owner.cookie)).text();
-		expect(hidden).toContain("<h2>All activity</h2>");
+		const hidden = await (await get("/activity", owner.cookie)).text();
+		expect(hidden).toContain('<main class="content content-fill">\n<h1>Activity</h1>');
+		// The filter is a GET form: the only POST forms are the two sign-outs.
+		expect(hidden).toContain('<form class="filters" method="get" action="/activity">');
+		expect(hidden.match(/<form [^>]*method="post"/gi)).toHaveLength(3);
 		expect(hidden).toContain('<input type="checkbox" name="reads" value="show"> Show reads too');
 		expect(hidden).not.toContain("Filter Client");
 
-		const shown = await (await get("/settings?reads=show", owner.cookie)).text();
+		const shown = await (await get("/activity?reads=show", owner.cookie)).text();
 		expect(shown).toContain('<input type="checkbox" name="reads" value="show" checked> Show reads too');
 		expect(shown).toContain("Filter Client");
 		expect(shown).toContain('<strong>list_accounts</strong> <span class="badge">read</span>');
@@ -720,9 +797,9 @@ describe("/settings allowed AI clients", () => {
 		expect(audit).toHaveLength(1);
 		expect(audit[0].tool).toBe("allow_client_url");
 		expect(JSON.parse(audit[0].meta).redirectUri).toBe(CLAUDE);
-		const activity = (await (await get("/settings", owner.cookie)).text()).split('id="activity"')[1];
+		const activity = (await (await get("/activity", owner.cookie)).text()).split('id="activity"')[1];
 		expect(activity).toContain(`Redirect URL: ${CLAUDE}`);
-		expect(activity).toContain("<td>Owner</td>");
+		expect(activity).toContain('<td><div class="client-cell"><span class="client-logo" aria-hidden="true">O</span><div>Owner</div></div></td>');
 	});
 
 	it("rejects URLs that are not https or loopback http, wildcards, and fragments", async () => {

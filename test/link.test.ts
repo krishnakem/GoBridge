@@ -691,8 +691,8 @@ describe("renaming an account", () => {
 		expect(page).toContain("Account renamed.");
 		expect(page).toContain(`<strong>${newAlias}</strong>`);
 		expect(page).not.toContain(`<strong>${alias}</strong>`);
-		// All activity (on /settings) shows it; /audit is now a redirect there.
-		const audit = await (await SELF.fetch(`${BASE}/settings`, { headers: { Cookie: session.cookie } })).text();
+		// The Activity page shows it; /audit is now a redirect there.
+		const audit = await (await SELF.fetch(`${BASE}/activity`, { headers: { Cookie: session.cookie } })).text();
 		expect(audit).toContain("<strong>rename_account</strong>");
 		expect(audit).toContain(`Renamed to: ${newAlias}`);
 	});

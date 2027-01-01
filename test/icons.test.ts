@@ -252,8 +252,8 @@ describe("landing page (GET /)", () => {
 		expect(html).toContain("<title>GoBridge</title>");
 		expect(html).toContain(ICON_LINKS_HTML);
 		expect(html).toContain('<link rel="manifest" href="/site.webmanifest">');
-		expect(html).toContain(`<img class="landing-logo" src="${iconHref("/static/logo.svg")}" alt="" width="96" height="96">`);
-		expect(html).toContain('<a class="btn btn-primary" href="/link">Manage</a>');
+		expect(html).toContain(`<img class="landing-logo" src="${iconHref("/static/logo.svg")}" alt="" width="40" height="40">`);
+		expect(html).toMatch(/<a class="btn btn-google" href="\/link"><svg [^>]*>.*<\/svg>Sign In With Google<\/a>/);
 		// No owner data, secrets or session-dependent content, and no form.
 		for (const secret of [env.ALLOWED_EMAIL, env.GOOGLE_CLIENT_ID, env.GOOGLE_CLIENT_SECRET]) {
 			if (secret) expect(html).not.toContain(secret);

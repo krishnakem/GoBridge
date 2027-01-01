@@ -118,6 +118,9 @@ ${options.bodyHtml}
 /** Every table or list of data shows this many rows; the rest are in its CSV. */
 export const ROW_LIMIT = 5;
 
+/** The Activity page is only its log, so it shows enough rows to fill a screen. */
+export const ACTIVITY_ROW_LIMIT = 50;
+
 export type ExportTable = "activity" | "usage" | "client-writes" | "client-connections" | "account-clients";
 
 /** The address of a list's CSV. `params` hold only validated values (a group key, an alias). */
@@ -133,9 +136,9 @@ export function csvFootHtml(href: string): string {
 }
 
 /** Under a list: the Download CSV button and, when rows are hidden, how many there are. */
-export function listFootHtml(href: string, total: number): string {
+export function listFootHtml(href: string, total: number, limit = ROW_LIMIT): string {
 	return `<div class="list-foot"><a class="btn" href="${escapeHtml(href)}" download>Download CSV</a>${
-		total > ROW_LIMIT ? `<span class="muted small">Showing ${ROW_LIMIT} of ${total}</span>` : ""
+		total > limit ? `<span class="muted small">Showing ${limit} of ${total}</span>` : ""
 	}</div>`;
 }
 

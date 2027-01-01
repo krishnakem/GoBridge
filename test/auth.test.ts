@@ -324,7 +324,7 @@ describe("unauthenticated access", () => {
 			await res.body?.cancel();
 		}
 		// Owner pages never show content without a session: they go to Google sign-in.
-		for (const path of ["/link", "/audit", "/clients", "/settings"]) {
+		for (const path of ["/link", "/audit", "/clients", "/activity", "/settings"]) {
 			const res = await SELF.fetch(`${BASE}${path}`, { redirect: "manual" });
 			expect(res.status, path).toBe(302);
 			expect(new URL(res.headers.get("Location")!).hostname).toBe("accounts.google.com");
