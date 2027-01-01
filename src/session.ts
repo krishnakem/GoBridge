@@ -13,6 +13,9 @@ import { fetchGoogleIdentityClaims, getUpstreamAuthorizeUrl, OWNER_PAGE_LOGIN_SC
 
 const SESSION_COOKIE = "__Host-GOBRIDGE_SESSION";
 const LOGIN_STATE_COOKIE = "__Host-GOBRIDGE_LOGIN_STATE";
+const THEME_COOKIE = "__Host-GOBRIDGE_THEME";
+/** Browsers keep a cookie for at most 400 days. */
+const THEME_TTL_SECONDS = 400 * 24 * 60 * 60;
 const SESSION_PURPOSE = "owner-session";
 /** Maximum lifetime of an owner session: 2 hours, then the owner signs in again. */
 export const SESSION_TTL_SECONDS = 2 * 60 * 60;
@@ -22,7 +25,7 @@ const LOGIN_STATE_TTL_SECONDS = 600;
 export const OWNER_LOGIN_STATE_PREFIX = "owner-";
 
 /** Owner pages a login may return to. Never redirect anywhere else. */
-const OWNER_PAGES = ["/link", "/audit", "/clients", "/settings"] as const;
+const OWNER_PAGES = ["/link", "/audit", "/clients", "/activity", "/settings"] as const;
 type OwnerPage = (typeof OWNER_PAGES)[number];
 
 export type OwnerSession = {
@@ -42,7 +45,30 @@ export type OwnerSession = {
 	picture?: string;
 	/** Owner's display name, from the same record. Shown on the menu trigger only. */
 	name?: string;
+	/** The theme chosen on this browser, from its own plain cookie (not the sealed one). Absent: follow the device. */
+	theme?: Theme;
 };
+
+export type Theme = "light" | "dark";
+
+export function isTheme(value: unknown): value is Theme {
+	return value === "light" || value === "dark";
+}
+
+/**
+ * The theme an owner page is drawn in. `raw` is the cookie's value: null when
+ * this browser never chose, and possibly anything, because a cookie can be
+ * edited. Only a known theme may be returned; undefined follows the device.
+ */
+function themeFrom(raw: string | null): Theme | undefined {
+	// TODO(human): decide what a browser that never chose (or has a bad value) gets.
+	return isTheme(raw) ? raw : undefined;
+}
+
+/** The Set-Cookie value that remembers a theme on this browser. Holds only the theme's name. */
+export function themeCookie(theme: Theme): string {
+	return cookie(THEME_COOKIE, theme, THEME_TTL_SECONDS);
+}
 
 /** What the server-side session record holds besides "this session exists". */
 type SessionRecord = { picture?: string; name?: string };
@@ -82,7 +108,7 @@ export async function readOwnerSession(request: Request, env: Env): Promise<Owne
 	}
 	// Rebuilt field by field: picture and name come from the record, never the cookie.
 	const { sid, email, sub, csrf, exp } = session;
-	const current: OwnerSession = { csrf, email, exp, sid, sub };
+	const current: OwnerSession = { csrf, email, exp, sid, sub, theme: themeFrom(readCookie(request, THEME_COOKIE)) };
 	if (typeof record.picture === "string" && record.picture) current.picture = record.picture;
 	if (typeof record.name === "string" && record.name) current.name = record.name;
 	return current;

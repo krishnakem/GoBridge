@@ -3,12 +3,13 @@
  *
  *   GET  /clients         AI clients, one card per app; ?open=<group key> shows the detail view
  *   POST /clients/revoke  remove every connection of one app          (session + CSRF + confirm)
- *   GET  /settings        allowed AI clients and limits (editable), status, usage by account, all activity
+ *   GET  /activity        every recorded write (and read, on request), filterable by client and account
+ *   GET  /settings        allowed AI clients and limits (editable), status, usage by account
  *   POST /settings/allowed-clients         allow one redirect URL     (session + CSRF)
  *   POST /settings/allowed-clients/remove  remove one redirect URL    (session + CSRF)
  *   POST /settings/limits                  set one usage limit        (session + CSRF; confirm to raise above the default)
  *   POST /settings/limits/reset            put one limit back to its default (session + CSRF)
- *   GET  /audit           owner-only redirect to All activity on /settings
+ *   GET  /audit           owner-only redirect to /activity
  *   GET  /export.csv      owner-only CSV of one data list (?table=...), same filters as its page
  *   POST /logout          end the owner session (session + CSRF); other methods get 405
  *   GET  /signed-out      public "Signed out" notice with a Sign in button
@@ -43,8 +44,9 @@ import {
 	revokeGroup,
 	revokeLeftoverGrants,
 } from "./client-groups";
-import { clientLogoHtml } from "./client-logos";
+import { clientLogoHtml, letterTileHtml } from "./client-logos";
 import {
+	ACTIVITY_ROW_LIMIT,
 	clientCardsHtml,
 	errorCardHtml,
 	exportHref,
@@ -100,16 +102,18 @@ import type { CounterKind } from "./usage-counter";
 import { requireOwnerPost } from "./link-handler";
 import {
 	endOwnerSession,
+	isTheme,
 	readOwnerSession,
 	SESSION_TTL_SECONDS,
 	startOwnerLogin,
+	themeCookie,
 } from "./session";
 import { uiCardsMode } from "./ui/resources";
 
 type Bindings = Env & { OAUTH_PROVIDER: OAuthHelpers };
 const app = new Hono<{ Bindings: Bindings }>();
 
-const OWNER_PATHS: readonly OwnerPath[] = ["/clients", "/settings", "/link"];
+const OWNER_PATHS: readonly OwnerPath[] = ["/clients", "/activity", "/settings", "/link"];
 
 
 // A failed load never shows a blank page or a raw error.
@@ -185,7 +189,7 @@ function auditDetailParts(entry: AuditEntry): string[] {
 
 const auditDetails = (entry: AuditEntry) => auditDetailParts(entry).map(escapeHtml).join("<br>");
 
-// The old Recent writes page. Its content is now "All activity" on /settings;
+// The old Recent writes page. Its content is now the Activity page;
 // the address still works for the owner and shows nothing to anyone else.
 app.get("/audit", async (c) => {
 	const session = await readOwnerSession(c.req.raw, c.env);
@@ -193,7 +197,7 @@ app.get("/audit", async (c) => {
 	return new Response(null, {
 		headers: {
 			"Cache-Control": "no-store",
-			Location: c.req.query("reads") === "show" ? "/settings?reads=show#activity" : "/settings#activity",
+			Location: c.req.query("reads") === "show" ? "/activity?reads=show" : "/activity",
 		},
 		status: 302,
 	});
@@ -578,7 +582,7 @@ ${meterHtml(text.usage, counts.length ? Math.max(...counts) : usage.length ? und
 			? ""
 			: '<p class="warn">The saved limits could not be read just now. Until they can, each limit is at its default or lower, never higher. <a href="/settings">Retry</a></p>'
 	}<p class="muted">Each limit applies to every linked account. A limit can be set from 0 (which blocks the action) up to its ceiling; raising one above its default asks you to confirm. The switches below still change only through <code>wrangler.jsonc</code> and a deploy.</p>
-<div class="cards">
+<div class="cards cards-2">
 ${cards}
 </div>`;
 }
@@ -632,7 +636,7 @@ ${clientLogoHtml([uri], hostOf(uri))}
 </div>`;
 }
 
-/** What the All activity filters accept, after validation. Unknown values are dropped, never echoed. */
+/** What the Activity filters accept, after validation. Unknown values are dropped, never echoed. */
 type ActivityQuery = { group?: ClientGroup; owner: boolean; account?: string; reads: boolean };
 
 /** Reads the filters from a request. Each value must be one GoBridge already knows. */
@@ -681,8 +685,8 @@ function clientLabeller(groups: readonly ClientGroup[] | null): (entry: AuditEnt
 }
 
 /**
- * All activity: every write across all clients and accounts, newest first,
- * filterable by client and by account. The page shows the newest ROW_LIMIT
+ * The activity log: every write across all clients and accounts, newest first,
+ * filterable by client and by account. The page shows the newest ACTIVITY_ROW_LIMIT
  * rows; Download CSV has every row the filters match. Recipients, subjects
  * and ids sit behind a per-row expand. Bodies and file content are never
  * stored, so they cannot appear.
@@ -695,14 +699,14 @@ async function activitySectionHtml(
 ): Promise<string> {
 	const result = await loadOrNull(
 		activityOptions(env, query).then((options) =>
-			Promise.all([listActivity(env, { ...options, limit: ROW_LIMIT }), countActivity(env, options)]),
+			Promise.all([listActivity(env, { ...options, limit: ACTIVITY_ROW_LIMIT }), countActivity(env, options)]),
 		),
 	);
 	const params = activityParams(query);
 	const search = new URLSearchParams(Object.entries(params).filter((pair): pair is [string, string] => !!pair[1]));
 	const optionLabel = (group: ClientGroup) =>
 		group.brand ? group.label : `${group.label} (${group.hosts.join(", ") || "no redirect URL"})`;
-	const form = `<form class="filters" method="get" action="/settings#activity">
+	const form = `<form class="filters" method="get" action="/activity">
 <label>AI client
 <select name="client">
 <option value="">All clients</option>
@@ -716,12 +720,12 @@ ${accounts.map((account) => `<option value="${escapeHtml(account.alias)}"${query
 </select></label>
 <label class="check"><input type="checkbox" name="reads" value="show"${query.reads ? " checked" : ""}> Show reads too</label>
 <button type="submit">Apply</button>
-${search.size ? '<a href="/settings#activity">Clear</a>' : ""}
+${search.size ? '<a href="/activity">Clear</a>' : ""}
 </form>`;
 
 	if (!result) {
 		return `${form}
-${errorCardHtml("the activity log", `/settings${search.size ? `?${search}` : ""}#activity`)}`;
+${errorCardHtml("the activity log", `/activity${search.size ? `?${search}` : ""}`)}`;
 	}
 	const [entries, total] = result;
 	const labelOf = clientLabeller(groups);
@@ -735,9 +739,12 @@ ${errorCardHtml("the activity log", `/settings${search.size ? `?${search}` : ""}
 					: who.group
 						? `${escapeHtml(who.label)}${who.group.unverified ? ' <span class="badge badge-alert">Unverified</span>' : ""}`
 						: `${escapeHtml(who.label)}${groups ? '<br><span class="muted small">No longer registered</span>' : ""}`;
+			// A brand's mark only when the redirect URLs prove it; the owner and
+			// removed apps (only a self-reported name is left) get a letter.
+			const logo = who.group ? groupLogoHtml(who.group) : letterTileHtml(who.label);
 			return `<tr>
 <td class="muted nowrap">${timeHtml(entry.ts)}</td>
-<td>${client}</td>
+<td><div class="client-cell">${logo}<div>${client}</div></div></td>
 <td>${escapeHtml(entry.alias || "(all)")}</td>
 <td><strong>${escapeHtml(entry.tool)}</strong> <span class="badge">${entry.kind === "read" ? "read" : "write"}</span>${entry.outcome === "ok" ? "" : `<br><span class="muted">${escapeHtml(`failed: ${entry.outcome}`)}</span>`}</td>
 <td>${details ? `<details class="row-details"><summary>Details</summary><div class="small">${details}</div></details>` : ""}</td>
@@ -753,8 +760,32 @@ ${rows}
 </table></div>`
 		: '<p class="muted">Nothing recorded for this view.</p>'
 }
-${listFootHtml(exportHref("activity", params), total)}`;
+${listFootHtml(exportHref("activity", params), total, ACTIVITY_ROW_LIMIT)}`;
 }
+
+// Read-only: the filters are a GET form and nothing on this page changes anything.
+app.get("/activity", async (c) => {
+	const session = await readOwnerSession(c.req.raw, c.env);
+	if (!session) return startOwnerLogin(c.req.raw, c.env, "/activity");
+
+	const [status, directory] = await Promise.all([
+		loadOrNull(ownerStatus(c.env)),
+		loadOrNull(loadClientDirectory(c.env.OAUTH_PROVIDER, session.sub)),
+	]);
+	const accounts = status?.accounts ?? [];
+	const groups = directory?.groups ?? null;
+	const query = activityQuery((name) => c.req.query(name), groups, accounts);
+	return renderOwnerPage({
+		active: "/activity",
+		attention: status?.attention ?? fallbackAttention(c.env),
+		bodyHtml: `<section class="panel" id="activity">
+${await activitySectionHtml(c.env, query, groups, accounts)}
+</section>`,
+		fill: true,
+		session,
+		title: "Activity",
+	});
+});
 
 // Two things are editable here: the allowed redirect URLs and the four usage
 // limits (within their hard ceilings). Kill switches and everything else
@@ -763,21 +794,18 @@ app.get("/settings", async (c) => {
 	const session = await readOwnerSession(c.req.raw, c.env);
 	if (!session) return startOwnerLogin(c.req.raw, c.env, "/settings");
 
-	const [status, directory, allowed, current] = await Promise.all([
+	const [status, allowed, current] = await Promise.all([
 		loadOrNull(ownerStatus(c.env)),
-		loadOrNull(loadClientDirectory(c.env.OAUTH_PROVIDER, session.sub)),
 		loadOrNull(listAllowedRedirects(c.env)),
 		effectiveLimits(c.env, 0),
 	]);
 	const accounts = status?.accounts ?? [];
 	const attention = status?.attention ?? fallbackAttention(c.env);
-	const groups = directory?.groups ?? null;
 	const shown = accounts.slice(0, ROW_LIMIT);
 	const usage = await Promise.all(shown.map((account) => writeUsage(c.env, account.alias)));
 	const enabled = writesEnabled(c.env);
 	const csrf = escapeHtml(session.csrf);
 	const notice = SETTINGS_NOTICES[c.req.query("msg") ?? ""];
-	const query = activityQuery((name) => c.req.query(name), groups, accounts);
 
 	const usageCards = shown
 		.map((account, i) => {
@@ -858,10 +886,6 @@ ${switchRows}
 <dt>Owner session lifetime</dt><dd>${SESSION_TTL_SECONDS / 3600} hours, then you sign in again</dd>
 <dt>Linked accounts</dt><dd>${status ? `${accounts.length}${attention.relink.length ? `, ${attention.relink.length} needing re-login` : ""}` : "unavailable"}</dd>
 </dl>
-</section>
-<section class="panel" id="activity">
-<h2>All activity</h2>
-${await activitySectionHtml(c.env, query, groups, accounts)}
 </section>`,
 		session,
 		title: "Settings",
@@ -1188,6 +1212,29 @@ app.post("/settings/limits/reset", async (c) => {
 	}
 	console.log(`${route} ok`);
 	return c.redirect("/settings?msg=limit-reset#limits", 303);
+});
+
+/** Where the theme button may return to. Never redirect anywhere else. */
+const THEME_PAGES: readonly OwnerPath[] = ["/link", "/clients", "/activity", "/settings"];
+
+// The theme is a display choice kept in a cookie on this browser: nothing is
+// stored on the server, so there is no audit row. menu.js has already switched
+// the page and sends stay=yes: a 204 saves the cookie and leaves the page as is.
+app.post("/theme", async (c) => {
+	const route = "POST /theme";
+	const gate = await requireOwnerPost(c as any, route);
+	if (gate instanceof Response) return gate;
+	const theme = gate.form.get("theme");
+	if (!isTheme(theme)) {
+		console.warn(`${route} denied: bad_theme`);
+		return renderMessagePage("Could not continue", "That is not one of the themes. Nothing was changed.", 400, undefined, "/settings");
+	}
+	console.log(`${route} ok`);
+	const headers = new Headers({ "Cache-Control": "no-store", "Set-Cookie": themeCookie(theme) });
+	if (gate.form.get("stay") === "yes") return new Response(null, { headers, status: 204 });
+	const page = gate.form.get("page");
+	headers.set("Location", THEME_PAGES.find((path) => path === page) ?? "/link");
+	return new Response(null, { headers, status: 303 });
 });
 
 app.post("/logout", async (c) => {

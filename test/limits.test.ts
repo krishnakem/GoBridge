@@ -471,10 +471,10 @@ describe("/settings limits editor", () => {
 		expect(status.content[0].text).toMatch(/"sharesPerDay":\s*10/);
 		expect(status.content[0].text).toMatch(/"writesPerHour":\s*60/);
 		expect(status.content[0].text).toMatch(/"readsPerHour":\s*300/);
-		// The change shows up in All activity with the limit and both values, nothing else.
+		// The change shows up on the Activity page with the limit and both values, nothing else.
 		await post("/settings/limits", owner.cookie, { csrf_token: owner.csrf, limit: "send", value: "0" });
 		const after = await (await get("/settings", owner.cookie)).text();
-		expect(after).toContain("Limit: daily send cap, 12 to 0");
+		expect(await (await get("/activity", owner.cookie)).text()).toContain("Limit: daily send cap, 12 to 0");
 		expect(after.split('id="limit-send"')[1]).toContain('<span class="badge badge-alert">Blocked</span>');
 		await deleteAccount(env, "limits-acct");
 	});
